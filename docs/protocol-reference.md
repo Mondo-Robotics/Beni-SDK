@@ -1272,6 +1272,12 @@ App -> 设备: 查询最近一次异步切换为无线网络客户端模式 的�
 | read_len | u8 | 3 | 读取字节数（`0`–`128`），与 `write_len` 至少一个非零。 |
 | write_data | u8 [128] | 4 | 固定 128 字节写入缓冲（不足 128 字节须补 `0` 填满，否则请求会被丢弃）；仅前 `write_len` 字节有效。 |
 
+#### 头顶触点定义
+
+俯视图（云台前方朝上），4 个金属触点从左到右依次为：`5V`、`SCL`、`SDA`、`GND`。
+
+![机器人头顶触点定义](assets/top-payload-pinout.jpg)
+
 ---
 
 <a id="t/cmd/payload/i2c_transfer_rsp"></a>

@@ -1313,6 +1313,12 @@ Perform a raw I²C transfer on the robot's top-payload connector. Before calling
 | read_len | u8 | 3 | Number of bytes to read (`0`–`128`); at least one of `write_len` / `read_len` must be nonzero. |
 | write_data | u8 [128] | 4 | Fixed 128-byte write buffer (must be zero-padded to 128 bytes or the request is dropped); only the first `write_len` bytes are valid. |
 
+#### Top-Payload Contact Pinout
+
+Top view (gimbal front facing up), the 4 contacts from left to right are: `5V`, `SCL`, `SDA`, `GND`.
+
+![Top-payload contact pinout](assets/top-payload-pinout.jpg)
+
 ---
 
 <a id="t/cmd/payload/i2c_transfer_rsp"></a>
