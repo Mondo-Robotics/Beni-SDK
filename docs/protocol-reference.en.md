@@ -6,7 +6,7 @@
 
 # Beni SDK Open Protocol Reference
 
-> 85 Open Topics · Standard Zenoh + Protobuf · LAN Developer Reference
+> 88 Open Topics · Standard Zenoh + Protobuf · LAN Developer Reference
 
 [中文版本](protocol-reference.md) ｜ [MONDO SDK User Guide](<MONDO SDK User Guide.en.md>) ｜ [HMS Fault Codes](hms-fault-codes.en.md)
 
@@ -41,7 +41,7 @@
 
 7. Once the DataChannel is open, start a Zenoh session over it and subscribe to `beni/session`. Every 250 ms, the robot pushes a 17-byte payload: **a 16-byte random connection ID followed by a reserved `0` byte**. Attach that 16-byte connection ID to every application PUT sent to the robot.
 8. Publish to `app` + canonical topic; subscribe to `device` + canonical topic. Payloads use Protobuf with encoding `application/protobuf`.
-9. Requests with responses require a nonzero `header.seq_num`, matched by current session, response key, and sequence number. One-way joystick messages (`/cmd/rc/joystick`) must **omit `header` completely**.
+9. Requests with paired responses require a nonzero `header.seq_num`, matched by current session, response key, and sequence number. All one-way `Client → Robot` messages without a paired response (such as `/cmd/rc/joystick`, `/cmd/led/ctrl_oneway`, `/cmd/camera/unified_cmd`, `/cmd/rc/joystick_calib_req`, `/data/audio/playback_data`, and `/status/hms/query_active`) must **omit `header` completely** (even an empty `header` is rejected by firmware).
 10. Status updates may have gaps and requests may time out; never auto-retry non-idempotent actions. On disconnect, re-authenticate, exchange new SDP, and obtain a fresh connection ID—never reuse old IDs or sequence numbers.
 
 ### 4. Video Preview (WebRTC H.265 Track)
@@ -83,7 +83,7 @@ When the robot reports a below-25% or below-10% battery warning, new jumps and f
 
 ## Protobuf Framing
 
-Application messages have two outer layers: `header` (tag 1) and `data` (tag 2). Field numbers in the tables below refer to **Protobuf tags inside `data`** (only externally transmitted fields are listed). Empty requests must still encode `data` as an empty submessage (`12 00`); `/cmd/rc/joystick` must omit `header` completely ([see encoding example](#t/cmd/rc/joystick)). Live video uses the WebRTC H.265 media track rather than Protobuf.
+Application messages have two outer layers: `header` (tag 1) and `data` (tag 2). Field numbers in the tables below refer to **Protobuf tags inside `data`** (only externally transmitted fields are listed). Empty requests must still encode `data` as an empty submessage (`12 00`). Only request/response pairs include `header`; **all one-way messages** (no paired response, including `/cmd/rc/joystick`, `/cmd/led/ctrl_oneway`, `/cmd/camera/unified_cmd`, `/cmd/rc/joystick_calib_req`, `/data/audio/playback_data`, and `/status/hms/query_active`) must omit `header` completely ([see encoding example](#t/cmd/rc/joystick)). Live video uses the WebRTC H.265 media track rather than Protobuf.
 
 ---
 
@@ -119,8 +119,8 @@ These bytes are the complete Protobuf payload. Set the Zenoh key, encoding, and 
 | joystick | 11–21 | channel1 | Left stick horizontal axis: turning speed |
 | joystick | 22–32 | channel2 | Screen horizontal input: gimbal yaw |
 | joystick | 33–38 | channel3 | Pitch input: 0..62, center 31; bit60 selects angle reference or instantaneous stick input. |
-| joystick | 39–44 | roll | Roll adjustment |
-| joystick | 45–49 | height | Height adjustment |
+| joystick | 39–44 | roll | Roll adjustment: 6-bit range `0..62`, neutral/center = `31` (`(raw - 31) / 31.0`, clamped to `[-1.0, 1.0]`). |
+| joystick | 45–49 | height | Absolute target height: 5-bit range `0..31` (no neutral center). `0` = unset (recommended default; uses `0.11 m` / `11.0 cm`); `1..31` linearly maps to `0.07–0.15 m` (`0.07 + (raw / 31.0) * 0.08`, clamped to at least `0.08 m` in Camera Manual; `16` ≈ `11.1 cm` is closest to default). |
 | joystick | 50 | jump_cmd | Jump command |
 | joystick | 51–53 | flip_cmd | Swipe-triggered flip |
 | joystick | 54–55 | max_speed | Speed gear / maximum speed |
@@ -313,7 +313,7 @@ The request sequence and request_id echo the request identity. In version 1, ret
 - **Protobuf message:** `md.protocol.cmd.CameraUnifiedCmd`
 - **Message key:** `app/cmd/camera/unified_cmd`
 
-Publish camera commands to app/cmd/camera/unified_cmd. cmd_type selects the operation; fill its associated values. This message has no separate success response. Successful transmission only confirms sending; verify effective settings using device/status/camera/status, device/status/camera/capture_controls, or the relevant status.
+Publish camera commands to app/cmd/camera/unified_cmd (one-way message: **omit `header` completely**). cmd_type selects the operation; fill its associated values. This message has no separate success response. Successful transmission only confirms sending; verify effective settings using device/status/camera/status, device/status/camera/capture_controls, or the relevant status.
 
 For device compatibility, select only one cmd_type per message; do not OR operations together. Encode all 16 data fields; initialize unused fields as in the example below. Photo capture, RAW capture, and highlight marking are one-shot actions. Do not send them in a loop or retry automatically because no separate response arrived.
 
@@ -327,8 +327,8 @@ For device compatibility, select only one cmd_type per message; do not OR operat
 | horizon_lock | u8 | 6 | Not exposed as a configurable setting; set to 0. |
 | storage_type | u8 | 7 | This command does not change storage location; set to 0. |
 | raw_record_enable | u8 | 8 | With cmd_type=0x0040, 1=request one RAW frame, 0=no action. This is not continuous recording; it executes only when RAW capture is supported and allowed. |
-| record_profile_id | u16 | 9 | This setting is not exposed in this reference; set to 0. |
-| vt_config_index | u8 | 10 | This setting is not exposed in this reference; set to 0. |
+| record_profile_id | u16 | 9 | Target recording profile ID (resolution and frame rate) used with `cmd_type=0x0010`; `0`=no change. See the recording profile table below. |
+| vt_config_index | u8 | 10 | Not exposed in this command; set to 0. To switch live video stream quality/mode, use [`/cmd/vt/set_mode_req`](#t/cmd/vt/set_mode_req). |
 | pro_mode_enable | u8 | 11 | With cmd_type=0x0080, 0=automatic, 1=professional. Submit shutter, ISO, EV, and white balance together; omitted values do not mean keep the current value. |
 | exp_time_index | u8 | 12 | Legacy shutter index: 0=auto; see the mapping for 1–25 below. This is an index, not exposure nanoseconds. Used only with 0x0080. |
 | iso_index | u8 | 13 | Legacy ISO index: 0=auto; interpret nonzero indices using the target device's preset definitions. Do not enter an ISO value directly or reuse indices across devices. To set an actual ISO value, use capture_controls_set_req on supported devices. |
@@ -340,16 +340,34 @@ For device compatibility, select only one cmd_type per message; do not OR operat
 
 | cmd_type | Purpose | Values and result verification |
 | --- | --- | --- |
-| 0x0001 (1) | Take photo | trigger_flags=1 requests one photo; completion of sending does not confirm the photo was saved. |
+| 0x0001 (1) | Take photo (reserved) | Planned future feature (reserved in protocol; not active in current firmware). `trigger_flags=1`; since `unified_cmd` is one-way without a separate response, no error is returned. |
 | 0x0002 (2) | Legacy recording start/stop | trigger_flags=2 to start, 0 to stop. Follow the recording-version rules below; do not bypass recording admission checks. |
 | 0x0004 (4) | Zoom | Set zoom_data; verify the reported ratio in camera status zoom_data. |
 | 0x0008 (8) | Electronic image stabilization | Set eis_enable and eis_level; verify eis_status in camera status. |
+| 0x0010 (16) | Switch recording resolution / frame rate | Set a nonzero `record_profile_id` from the table below; verify `current_profile_id`, `cur_rec_width`, `cur_rec_height`, and `rec_frame_rate` in `/status/camera/status`. |
 | 0x0040 (64) | Single-frame RAW capture | raw_record_enable=1; executes only when supported and allowed. This is not the normal photo or continuous-recording interface. |
 | 0x0080 (128) | Legacy professional mode and capture parameters | Provide pro_mode_enable, exp_time_index, iso_index, ev_index, and wb_index together. Prefer capture_controls_set_req when supported. |
 | 0x0100 (256) | Mark a recording highlight | Request a highlight in the current recording. Send only after confirming recording is active; behavior outside recording is not guaranteed. |
 | 0x0800 (2048) | Recording audio switch | reserved=0 for mute, 1 for audio. Takes effect on the next recording; check record_audio_enabled in device/status/mic/status. |
 
-Operations not listed here are not exposed. Horizon lock has no available implementation. This command cannot switch storage. Recording-profile and video-transmission-mode settings are not exposed; do not invoke them using other command bits.
+Operations not listed here are not exposed. Horizon lock has no available implementation. This command cannot switch storage. To switch live video transmission quality/mode, use [`/cmd/vt/set_mode_req`](#t/cmd/vt/set_mode_req) rather than `vt_config_index`.
+
+#### Recording profiles (`cmd_type = 0x0010`, `record_profile_id`)
+
+Profile switching rebuilds the camera pipeline briefly and is **rejected while recording is active, pre-recording is enabled, or a preview zoom transition is pending**. The recording profile determines the live stream frame rate and base aspect/resolution (`1920×1440` 4:3 for the 8 standard profiles; `1920×1080` 16:9 for `1080P120` and `SLOW_MOTION`), while the active transmission mode ([`/cmd/vt/set_mode_req`](#t/cmd/vt/set_mode_req)) scales that base 1:1 in High Quality (`mode=0`) or 1/2 in Smooth (`mode=1`, default). Verify completion and active live dimensions from `device/status/camera/status` (`current_profile_id`, `cur_rec_width`, `cur_rec_height`, `rec_frame_rate`, `vt_width`, `vt_height`).
+
+| `record_profile_id` | Preset | Recording resolution & frame rate | Live stream (High Quality / Smooth) |
+| --- | --- | --- | --- |
+| `2` | `4K30` | `3840×2160 @ 30 fps` (16:9 landscape) | 30 fps: `1920×1440` / `960×720` |
+| `5` | `4K60` | `3840×2160 @ 60 fps` (16:9 landscape) | Default profile; 60 fps: `1920×1440` / `960×720` |
+| `8` | `3K30` | `3072×1728 @ 30 fps` (16:9 landscape) | 30 fps: `1920×1440` / `960×720` |
+| `45` | `3K60` | `3072×1728 @ 60 fps` (16:9 landscape) | 60 fps: `1920×1440` / `960×720` |
+| `21` | `3K30` vertical | `1728×3072 @ 30 fps` (9:16 portrait) | 30 fps: `1920×1440` / `960×720` |
+| `24` | `3K60` vertical | `1728×3072 @ 60 fps` (9:16 portrait) | 60 fps: `1920×1440` / `960×720` |
+| `14` | `1080P30` | `1920×1080 @ 30 fps` | 30 fps: `1920×1440` / `960×720` |
+| `17` | `1080P60` | `1920×1080 @ 60 fps` | 60 fps: `1920×1440` / `960×720` |
+| `46` | `1080P120` | `1920×1080 @ 120 fps` | 60 fps: `1920×1080` / `960×540` |
+| `42` | `SLOW_MOTION` | `1920×1080 @ 120 fps` (slow motion) | 60 fps: `1920×1080` / `960×540` |
 
 #### Recording start/stop version rules
 
@@ -365,13 +383,10 @@ capture_controls_set_req uses actual shutter duration, ISO, color temperature, a
 
 #### Example: set 1.0× zoom
 
-These are field values before Protobuf encoding, not JSON to transmit directly. Encode as CameraUnifiedCmd and publish to app/cmd/camera/unified_cmd with encoding=application/protobuf and the current 16-byte connection ID in the attachment.
+These are field values before Protobuf encoding, not JSON to transmit directly. Encode as CameraUnifiedCmd (**omit `header` completely**) and publish to app/cmd/camera/unified_cmd with encoding=application/protobuf and the current 16-byte connection ID in the attachment.
 
 ```json
 {
-  "header": {
-    "seq_num": 1
-  },
   "data": {
     "cmd_type": 4,
     "trigger_flags": 0,
@@ -642,6 +657,8 @@ Subscribe to fault snapshots and events before querying. Build complete state fr
 - **Direction:** Client → Robot (Publish)
 - **Protobuf message:** `md.protocol.cmd.LedCtrlOneway`
 - **Message key:** `app/cmd/led/ctrl_oneway`
+
+One-way lighting frame: **omit `header` completely** (frames containing `header`, even empty, are rejected by firmware).
 
 | Field | Type / length | `data` tag | Description |
 | --- | --- | --- | --- |
@@ -1585,12 +1602,12 @@ Robot serial-number response. Sent by the robot. Subscribe to this message key a
 | --- | --- | --- | --- |
 | robot_state | u8 | 1 | Body state: 0=released/unpowered, 1=standing up, 2=folding, 3=active. Also check emergency-stop and fault states before motion. |
 | velocity | i16 | 2 | Speed in cm/s (m/s = value/100.0). |
-| trip_odom_dis | f32 | 3 | Accumulated distance in meters. |
-| obstacle_dis | u16 | 4 | Nearest obstacle distance in cm; 0xFFFF=invalid. |
+| trip_odom_dis | f32 | 3 | Accumulated distance in meters (small continuous balancing movements while standing upright are also accumulated). |
+| obstacle_dis | u16 | 4 | Unused in current firmware (always `0`). |
 | pitch_angle | i16 | 5 | Body pitch in 0.1 degrees. |
-| gimbal_angle | i16 | 6 | Gimbal angle in 0.1 degrees. |
+| gimbal_angle | i16 | 6 | Gimbal IMU heading (yaw) in 0.1 degrees, not relative to the body. For the head angle relative to the body, subscribe to `device/data/robot/sdk_sensor_batch` and read `joints[i].position[6]` of a valid sample (radians). |
 | roll_angle | i16 | 7 | Body roll in 0.1 degrees. |
-| height | u8 | 8 | Height in 0.1 cm. |
+| height | u8 | 8 | Active target height command in 0.1 cm (not sensor-measured height; defaults to `110` / `0.11 m` when folded). Use `robot_state` with `scheduler/status.is_locked` to check standing vs. folded posture. |
 | sport_mode | u8 | 9 | Current motion-mode ID; interpret using device motion-mode definitions. |
 | abnormal_flags | u32 | 10 | Body abnormality flags; 0=no abnormality reported by this field. Obtain complete fault state from HMS. |
 | session_odom_dis | f32 | 11 | Distance traveled since standing up, in meters. |
@@ -1660,7 +1677,7 @@ Joint array order is fixed as: `0=L1 (left hip)`, `1=L2 (left knee)`, `2=LW (lef
 | is_paused | u8 | 5 | Current emergency-stop state: 0=normal, 1=emergency stop. |
 | timestamp_ns | u64 | 6 | Monotonic timestamp in ns when status was generated. |
 | sub_mode_state | u8 [14] | 7 | 14-byte task/submode extended state; see the corresponding task-request layout. Byte 14 (index 13) is reserved as 0. |
-| ego_active | u8 | 8 | Autonomous interaction active: 0=no, 1=yes; separate from task ID. |
+| ego_active | u8 | 8 | Autonomous interaction active: 0=no, 1=yes; separate from task ID. Idle autonomous interaction can be toggled via `app/cmd/parameter/update_req` (`mode_type=1, param_id=5`, `2.0`=off, `0.0`=on); see [MONDO SDK User Guide — 4.1.2](MONDO%20SDK%20User%20Guide.en.md#412-manual-runtime-parameters-appcmdparameterquery_req--update_req). |
 | obstacle_avoidance_flags | u8 | 9 | Obstacle-avoidance flags: bit0=requested, bit1=effective, bit2=user control intervened, bit3=four-state representation supported, bits4–7=0. |
 
 ---
@@ -1998,8 +2015,8 @@ For bounding-box selection, use the target's id and normalized center_pos_x/cent
 | id | 1 | Target ID: 0–255. |
 | center_pos_x | 2 | Normalized horizontal bounding-box center: 0–1. |
 | center_pos_y | 3 | Normalized vertical bounding-box center: 0–1. |
-| width | 4 | Bounding-box width in pixels. |
-| height | 5 | Bounding-box height in pixels. |
+| width | 4 | Normalized bounding-box width: 0–1. |
+| height | 5 | Normalized bounding-box height: 0–1. |
 | target_state | 6 | 0=ordinary candidate, 1=user's tracked target, 2=user's tracked target lost. |
 | reserved_state_flags | 7 | Reserved status bits; ignore on receipt. |
 
@@ -2108,3 +2125,63 @@ On success, `enabled` and `stream_mask` report the confirmed stream state. Disab
 | ret_code | u8 | 1 | `0`=success, `1`=session unauthorized/expired or target media track not ready, `2`=invalid parameters, `3`=stereo stream not allowed. |
 | enabled | u8 | 2 | Confirmed aggregate preview state: `0`=all streams off, `1`=at least one stream active; valid only on success. |
 | stream_mask | u8 | 3 | Optional (default `0`). Active stream bitmask: `bit0`=main camera, `bit1`=stacked stereo (`640×960`). |
+
+---
+
+<a id="t/cmd/vt/set_mode_req"></a>
+
+### `/cmd/vt/set_mode_req` Set video transmission quality mode
+
+- **Direction:** Client → Robot (Publish)
+- **Protobuf message:** `md.protocol.cmd.VtSetModeReq`
+- **Message key:** `app/cmd/vt/set_mode_req`
+- **Response:** [/cmd/vt/set_mode_rsp](#t/cmd/vt/set_mode_rsp)
+
+Switches the live video transmission mode between High Quality (1:1 profile base resolution) and Smooth (1/2 scaled); the setting persists on the robot. Actual output dimensions depend on the active recording profile (`1920×1440` High Quality / `960×720` Smooth for the 8 standard profiles; `1920×1080` High Quality / `960×540` Smooth for `1080P120` and `SLOW_MOTION`). Include `header` with a nonzero `header.seq_num`, and subscribe to `device/cmd/vt/set_mode_rsp` before publishing. Verify the effective mode and output resolution via [`/data/vt/perf_data`](#t/data/vt/perf_data) (`video_trans_mode`) and [`/status/camera/status`](#t/status/camera/status) (`vt_width`, `vt_height`).
+
+| Field | Type / length | `data` tag | Description |
+| --- | --- | --- | --- |
+| mode | u8 | 1 | Target transmission mode: `0`=High Quality / HD (1:1 base resolution: `1920×1440` or `1920×1080`, target bitrate range `2000–20000 kbps`), `1`=Smooth (1/2 scaled: `960×720` or `960×540`, target bitrate range `500–10000 kbps`, default). |
+
+---
+
+<a id="t/cmd/vt/set_mode_rsp"></a>
+
+### `/cmd/vt/set_mode_rsp` Video transmission mode response
+
+- **Direction:** Robot → Client (Subscribe)
+- **Protobuf message:** `md.protocol.cmd.VtSetModeRsp`
+- **Message key:** `device/cmd/vt/set_mode_rsp`
+
+Response to `/cmd/vt/set_mode_req`, matched by current session and `header.seq_num`.
+
+| Field | Type / length | `data` tag | Description |
+| --- | --- | --- | --- |
+| ret_code | u8 | 1 | `0`=success, `1`=invalid parameter (mode not `0` or `1`), `2`=failed to apply or publish status. |
+
+---
+
+<a id="t/data/vt/perf_data"></a>
+
+### `/data/vt/perf_data` Video transmission performance & active mode telemetry
+
+- **Direction:** Robot → Client (Subscribe)
+- **Protobuf message:** `md.protocol.data.VtPerfData`
+- **Message key:** `device/data/vt/perf_data`
+
+Periodic video transmission telemetry pushed by the robot (`header` omitted, `data` only). Use `video_trans_mode` to confirm the active quality mode.
+
+| Field | Type / length | `data` tag | Description |
+| --- | --- | --- | --- |
+| ucp_conn | i8 | 1 | Link connection state indicator. |
+| wifi_conn | i8 | 2 | Wi-Fi connection state indicator. |
+| rssi | i8 | 3 | Wi-Fi RSSI in dBm. |
+| resv | i8 | 4 | Reserved; ignore on receipt. |
+| tx_bitrate | u16 | 5 | Transmit bitrate in kbps. |
+| rx_bitrate | u16 | 6 | Receive bitrate in kbps. |
+| tx_throughput | u16 | 7 | Transmit throughput in kbps. |
+| rx_throughput | u16 | 8 | Receive throughput in kbps. |
+| video_delay | u16 | 9 | Estimated video delay in ms. |
+| hb_ps | u8 | 10 | Heartbeats per second. |
+| fps | u8 | 11 | Reported stream frame rate in fps. |
+| video_trans_mode | u8 | 12 | Optional (default `0`). Active video transmission mode: `0`=High Quality / HD (1:1 base resolution), `1`=Smooth (1/2 scaled). |

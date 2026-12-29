@@ -194,7 +194,7 @@ encoding: application/octet-stream
 
 ```text
 业务消息（Envelope）
-├─ header（tag 1）：消息头（RcJoystick 必须完全省略整个 header）
+├─ header（tag 1）：消息头（请求/回执类消息必填；所有单向消息必须完全省略整个 header）
 │  └─ seq_num（tag 1）：需要匹配回执时填非零 uint32 编号
 └─ data（tag 2）：具体业务字段
 ```
@@ -202,7 +202,7 @@ encoding: application/octet-stream
 > **编码注意点**：
 > - Protobuf 的 tag 编号在每一层独立计数。
 > - 即使某个请求没有任何业务参数（如版本查询），`data` 也必须编码为空子消息（`12 00`），不能省略。
-> - **`RcJoystick` 是特例**：必须彻底省略整个 `header` 字段，哪怕填一个空的 `header` 也会被固件拒收。
+> - **所有单向消息必须完全省略 `header`**：凡是没有配对应答 topic 的单向消息（如 `/cmd/rc/joystick`、`/cmd/led/ctrl_oneway`、`/cmd/camera/unified_cmd`、`/cmd/rc/joystick_calib_req`、`/data/audio/playback_data`、`/status/hms/query_active`），必须彻底省略整个 `header` 字段，哪怕填一个空的 `header` 也会被固件拒收。
 
 #### 3.3.2 在 DataChannel 上收发 Zenoh 字节流
 
@@ -311,7 +311,7 @@ Camera 主模式下的子模式：
 
 #### 4.1.2 手动控制运行参数（`app/cmd/parameter/query_req` / `update_req`）
 
-运行参数数据包用于查询或修改手动控制（Manual）的最大速度、转向角速度、动力响应等设置。可用参数及取值见下表。
+运行参数数据包用于查询或修改手动控制（Manual）的最大速度、转向角速度、动力响应及自主互动开关等设置。可用参数及取值见下表。
 
 **参数目录**
 
@@ -320,6 +320,7 @@ Camera 主模式下的子模式：
 | `1` | 最大速度 | m/s | `0`–`8` |
 | `2` | 最大转向角速度 | °/s | `30`–`250` |
 | `3` | 动力响应档位 | — | `1`、`2`、`3` |
+| `5` | 自主互动开关 | — | `0`（开启，默认）、`2`（关闭） |
 | `16` | 车身 / 底盘协同权重 | — | `0`–`1` |
 | `17` | 滤波参数 | — | `0.01`–`1` |
 | `18` | 最小转弯设置 | — | `0`、`1` |
@@ -331,6 +332,11 @@ Camera 主模式下的子模式：
 | `1` | `0.01` | `2 m/s²` |
 | `2` | `0.025` | `3.5 m/s²` |
 | `3` | `0.05` | `5 m/s²` |
+
+其中**自主互动开关（ID=5）**说明：
+- 仅接受 `0.0`（开启，默认）和 `2.0`（关闭）；传入 `1.0` 或其他非 `0`/`2` 数值会返回 `ret_code=1`（无效）。
+- 设为 `2.0` 后会立即退出 Camera Manual 下的空闲自主互动（调度状态 `ego_active` 变为 `0`），不影响手动驾驶与目标跟踪。
+- 该开关与 Mondo App 中的 **Interact with Beni（与 Beni 互动）** 共用同一机身持久化状态，断线及重启后持续生效；如需恢复，请显式写回 `0.0`。
 
 以下四个消息均使用标准 [Envelope 结构](#331-外层-envelope-结构)（含 `header.seq_num`），所有 `data` 字段均为必填。
 
@@ -388,7 +394,7 @@ Camera 主模式下的子模式：
 | --- | --- |
 | 回复匹配 | 按当前会话、预期回复路由和 header.seq_num 匹配；查询回复须回显相同 mode_type/param_id。更新回复不含参数 ID 或实际生效值，客户端保存“序号 → mode_type/param_id”映射。未完成编号不复用，结束等待后退役；迟到或未匹配回复不完成其他请求。 |
 | 等待与超时 | 有限等待，协议未规定统一期限。超时按结果未知处理：查询可用新编号重查；更新先查询当前值，不自动重放。 |
-| 参数确认 | 控制前查询 1/2/3/16/17/18 并明确目标。修改按“查询并保存原值 → 显式更新 → 匹配回复 → 再查询”进行，分别判断更新回复和实际生效值。 |
+| 参数确认 | 控制前按需查询 1/2/3/5/16/17/18 并明确目标。修改按“查询并保存原值 → 显式更新 → 匹配回复 → 再查询”进行，分别判断更新回复和实际生效值。 |
 | 持久化与写入约束 | 参数持久化，断线后不自动还原；写入可能影响当前驾驶和后续输入，持久化失败按返回码处理。客户端不依赖越界钳制表达意图，也不把参数写 0 当作停止命令。 |
 
 
@@ -417,7 +423,7 @@ Camera 主模式下的子模式：
    ├─ is_paused（tag 5）：急停状态
    ├─ timestamp_ns（tag 6）：设备原始时间计数
    ├─ sub_mode_state（tag 7）：14 字节子模式状态
-   ├─ ego_active（tag 8）：保留原码
+   ├─ ego_active（tag 8）：空闲自主互动状态
    └─ obstacle_avoidance_flags（tag 9）：避障状态位
 ```
 
@@ -430,7 +436,7 @@ Camera 主模式下的子模式：
 | 5 | `is_paused` | `uint32/u8`，急停状态：`0` 正常，`1` 急停（急停时忽略所有运动输入，保持静止站立）。 |
 | 6 | `timestamp_ns` | `uint64/u64`，设备内部时间计数，不是 Unix 时间戳，不要和客户端本地时钟直接相减。 |
 | 7 | `sub_mode_state` | `bytes[14]`，子模式详细状态，Manual 布局见下表。 |
-| 8 | `ego_active` | `uint32/u8`，内部字段，不要用来判断是否独占控制权。 |
+| 8 | `ego_active` | `uint32/u8`，当前是否处于设备自主互动状态：`0` 否，`1` 是；不要用来判断是否独占控制权。 |
 | 9 | `obstacle_avoidance_flags` | `uint32/u8`，避障状态位：`bit0` 已请求，`bit1` 已生效，`bit2` 正在介入，`bit3` 支持四状态布局，其余位保留。 |
 
 **Manual 模式下的 `sub_mode_state` 字节布局**
@@ -452,12 +458,12 @@ Camera 主模式下的子模式：
 | --- | --- | --- |
 | 1 | `robot_state` | `uint32/u8`：`0` Released（卸力/收纳）、`1` StandingUp（起身中）、`2` SittingDown（收纳中）、`3` Active（活动/可控制）。注意恢复阶段也可能显示 Active，严重故障卸力后也可能回到 Released。 |
 | 2 | `velocity` | `sint32/i16`，当前速度，单位 `cm/s`（除以 100 得 `m/s`）。 |
-| 3 | `trip_odom_dis` | `float/f32`，行程里程，单位 `m`。 |
-| 4 | `obstacle_dis` | `uint32/u16`，障碍物距离，单位 `cm`；`0xFFFF` 表示无效。 |
+| 3 | `trip_odom_dis` | `float/f32`，累计行程里程，单位 `m`（直立保持平衡时的微小持续微动也会计入）。 |
+| 4 | `obstacle_dis` | `uint32/u16`，当前固件未填充该字段，固定为 `0`。 |
 | 5 | `pitch_angle` | `sint32/i16`，俯仰角，单位 `0.1°`。 |
-| 6 | `gimbal_angle` | `sint32/i16`，云台偏航角，单位 `0.1°`。 |
+| 6 | `gimbal_angle` | `sint32/i16`，云台 IMU 航向角（yaw），单位 `0.1°`，并非相对机身的夹角。如需头部相对机身的夹角，请订阅 `device/data/robot/sdk_sensor_batch`，读取有效样本的 `joints[i].position[6]`（单位 `rad`）。 |
 | 7 | `roll_angle` | `sint32/i16`，横滚角，单位 `0.1°`。 |
-| 8 | `height` | `uint32/u8`，机身实测高度，单位 `0.1 cm`。 |
+| 8 | `height` | `uint32/u8`，控制器当前目标高度指令值，单位 `0.1 cm`（非传感器实测物理高度；收纳态回落默认 `110`，即 `0.11 m`）。判断站立/收纳姿态请结合 `robot_state` 与 `scheduler/status.is_locked`。 |
 | 9 | `sport_mode` | `uint32/u8`，内部运动模式码，不作为动作成功或控制准入回执。 |
 | 10 | `abnormal_flags` | `uint32/u32`，机身异常标志：非 `0` 即存在异常。 |
 | 11 | `session_odom_dis` | `float/f32`，本次会话里程，单位 `m`。 |
@@ -565,6 +571,9 @@ HMS（健康管理系统）采用**“完整快照 + 增量事件”**机制同�
 - 前进和转向轴的典型输入范围为 `0`–`2000`，中位值（静止）为 `1000`。
 - SDK 链路会原样透传摇杆数值，由机器人统一处理并与物理遥控器仲裁优先级。
 - **失联保护**：机器人超过 **500 ms** 没收到新的摇杆指令，会按控制失联处理。建议控制期间以 **50 Hz**（每 20 ms 一帧）持续发送。
+- **关闭空闲自主互动**：在 Camera Manual 模式下，停止操作片刻后 Beni 会自动进入空闲自主互动（如自动转头看向人）。如需做静止标定或受控实验，可通过以下任一方式关闭（两者共用同一机身持久化状态，断线及重启后持续生效，直到重新开启）：
+  - **通过 SDK 协议**：向 `app/cmd/parameter/update_req` 发送 `mode_type=1`、`param_id=5`、`param_value=2.0` 关闭（写 `0.0` 恢复开启），详见 [4.1.2 手动控制运行参数](#412-手动控制运行参数appcmdparameterquery_req--update_req)。
+  - **通过 Mondo App**：在 **Pilot** 页点击速度圈（`0.0 m/s`）旁的**心跳图标**，关闭 **Interact with Beni（与 Beni 互动）** 开关。
 
 ---
 
@@ -601,8 +610,13 @@ HMS（健康管理系统）采用**“完整快照 + 增量事件”**机制同�
 - 关闭预览时发送 `operation=1, enabled=0` 并等待回执确认。关闭后机器人停止发送新帧（已在途的少量帧可能仍会到达），但 DataChannel 业务连接保持不断。
 - 如果整个 WebRTC 会话断开，重连后需要再次显式开启预览。
 
+#### 4.3.3 图传画质模式与录像分辨率/帧率
+
+- **切换图传画质模式**：先订阅 `device/cmd/vt/set_mode_rsp`，再向 `app/cmd/vt/set_mode_req`（携带非零 `header.seq_num`）发送请求，在**清晰模式**（`mode=0`，按当前录像档位基线 1:1 输出，常规档位 `1920×1440`、`1080P120`/`SLOW_MOTION` 为 `1920×1080`）与**流畅模式**（`mode=1`，默认，1/2 降采样输出 `960×720` 或 `960×540`）间切换；该设置持久化保存，可通过 `device/data/vt/perf_data`（`video_trans_mode`）与 `device/status/camera/status`（`vt_width`、`vt_height`）确认生效。
+- **切换录像分辨率与帧率**：向 `app/cmd/camera/unified_cmd` 发送单向指令（**必须省略 `header`**），设置 `cmd_type=0x0010` 与目标 `record_profile_id`（如 `2`=4K30、`5`=4K60、`14`=1080P30、`17`=1080P60、`46`=1080P120）。录像中或预录制开启时拒绝切换；通过 `device/status/camera/status` 确认生效。完整档位表与字段定义见 [开放协议手册 — `/cmd/camera/unified_cmd`](protocol-reference.md#t/cmd/camera/unified_cmd) 和 [`/cmd/vt/set_mode_req`](protocol-reference.md#t/cmd/vt/set_mode_req)。
+
 ---
 
-更多协议细节与全部 78 项消息定义，请查阅：
+更多协议细节与全部 88 项消息定义，请查阅：
 - [Beni SDK 开放协议手册](protocol-reference.md)
 - [HMS 故障码参考表](<HMS 故障码参考表.md>)

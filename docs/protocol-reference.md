@@ -6,7 +6,7 @@
 
 # Beni SDK 开放协议手册
 
-> 85 项开放协议 · 标准 Zenoh + Protobuf · 局域网开发参考
+> 88 项开放协议 · 标准 Zenoh + Protobuf · 局域网开发参考
 
 [English version](protocol-reference.en.md) ｜ [MONDO SDK 使用简介](<MONDO SDK使用简介.md>) ｜ [HMS 故障码参考表](<HMS 故障码参考表.md>)
 
@@ -41,7 +41,7 @@
 
 7. DataChannel 打开后，在其中建立业务 Zenoh 会话并订阅 `beni/session`。机器人每 250 ms 推送一次 17 字节消息：**前 16 字节为本次连接 ID，最后 1 字节保留为 0**。后续发往机器人的每条业务 PUT 消息都必须在 `attachment` 中携带这 16 字节连接 ID。
 8. 发送键为 `app` + 规范 topic，接收键为 `device` + 规范 topic，业务载荷统一使用 Protobuf（`encoding` = `application/protobuf`）。
-9. 带回执的请求填写非零 `header.seq_num`，按当前会话、响应键和原序号匹配回执；单向摇杆消息（`/cmd/rc/joystick`）必须**完全省略 `header`**。
+9. 带配对回执的请求填写非零 `header.seq_num`，按当前会话、响应键和原序号匹配回执；所有无配对回执的单向 `客户端 → 机器人` 消息（包括 `/cmd/rc/joystick`、`/cmd/led/ctrl_oneway`、`/cmd/camera/unified_cmd`、`/cmd/rc/joystick_calib_req`、`/data/audio/playback_data`、`/status/hms/query_active`）必须**完全省略 `header`**（即使填空的 `header` 也会被固件拒收）。
 10. 状态上报可能存在采样间隔，请求也可能超时；禁止自动重试的动作不得盲目重发。会话断开后必须重新鉴权、交换 SDP 并获取新的连接 ID，不能沿用旧会话 ID 或旧请求序号。
 
 ### 4. 视频预览（WebRTC H.265 轨道）
@@ -83,7 +83,7 @@
 
 ## Protobuf 封装约定
 
-所有业务消息的外层均为两层结构：`header`（tag 1）与 `data`（tag 2）。下文各协议表格中的字段编号均指 **`data` 内部的 Protobuf 字段编号**（仅列出对外传输字段）。无参数请求的 `data` 须编码为空子消息（`12 00`）；`/cmd/rc/joystick` 必须完全省略 `header`。[查看编码示例](#t/cmd/rc/joystick)。视频画面通过 WebRTC H.265 媒体轨道传输，不走 Protobuf。
+所有业务消息的外层均为两层结构：`header`（tag 1）与 `data`（tag 2）。下文各协议表格中的字段编号均指 **`data` 内部的 Protobuf 字段编号**（仅列出对外传输字段）。无参数请求的 `data` 须编码为空子消息（`12 00`）。仅请求/回执配对消息包含 `header`；**所有单向消息**（无配对回执，包括 `/cmd/rc/joystick`、`/cmd/led/ctrl_oneway`、`/cmd/camera/unified_cmd`、`/cmd/rc/joystick_calib_req`、`/data/audio/playback_data`、`/status/hms/query_active`）必须完全省略 `header`。[查看编码示例](#t/cmd/rc/joystick)。视频画面通过 WebRTC H.265 媒体轨道传输，不走 Protobuf。
 
 ---
 
@@ -119,8 +119,8 @@
 | joystick | 11–21 | channel1 | 左摇杆左右->转向速度 |
 | joystick | 22–32 | channel2 | 屏幕左右->云台偏航 |
 | joystick | 33–38 | channel3 | 俯仰输入，0..62 中值31；由 bit60 区分角度参考或瞬时杆量 |
-| joystick | 39–44 | roll | 横滚调整 |
-| joystick | 45–49 | height | 高度调整 |
+| joystick | 39–44 | roll | 横滚调整：6 位范围 `0..62`，中位值 `31`（`(raw - 31) / 31.0`，限幅至 `[-1.0, 1.0]`）。 |
+| joystick | 45–49 | height | 绝对目标高度：5 位范围 `0..31`（无中位值）。`0`=未设置（推荐默认，使用 `0.11 m` / `11.0 cm`）；`1..31` 线性映射至 `0.07–0.15 m`（`0.07 + (raw / 31.0) * 0.08`，Camera Manual 下限为 `0.08 m`；`16` ≈ `11.1 cm` 最接近默认高度）。 |
 | joystick | 50 | jump_cmd | 跳跃指令 |
 | joystick | 51–53 | flip_cmd | 滑动空翻 |
 | joystick | 54–55 | max_speed | 挡位 最大速度 |
@@ -310,7 +310,7 @@ flip_cmd（bit 51–53）的字段值：0 无动作，1 前空翻，2 后空翻�
 - **Protobuf 消息**：`md.protocol.cmd.CameraUnifiedCmd`
 - **消息键**：`app/cmd/camera/unified_cmd`
 
-SDK 向 app/cmd/camera/unified_cmd 发布相机控制命令。cmd_type 选择操作，对应字段填写目标值。本消息没有独立的成功响应；发送成功只表示消息已发出，设置是否生效应结合 device/status/camera/status、device/status/camera/capture_controls 或相关业务状态确认。
+SDK 向 app/cmd/camera/unified_cmd 发布相机控制命令（单向消息：**必须完全省略 `header`**）。cmd_type 选择操作，对应字段填写目标值。本消息没有独立的成功响应；发送成功只表示消息已发出，设置是否生效应结合 device/status/camera/status、device/status/camera/capture_controls 或相关业务状态确认。
 
 为兼容不同设备，每条消息只选择一个 cmd_type，不将多个操作按位合并。data 中 16 个字段都按协议编码；未使用字段可按下方示例初始化。拍照、RAW 采集及高光标记属于一次性动作，不应持续循环发送，也不能因未收到独立响应而自动补发。
 
@@ -324,8 +324,8 @@ SDK 向 app/cmd/camera/unified_cmd 发布相机控制命令。cmd_type 选择操
 | horizon_lock | u8 | 6 | 当前不作为对外可用设置，填 0。 |
 | storage_type | u8 | 7 | 本命令不用于切换存储位置，填 0。 |
 | raw_record_enable | u8 | 8 | cmd_type=0x0040 时，1=请求单帧 RAW 采集，0=不执行。不是持续录像开关；仅设备支持 RAW 采集且满足执行条件时生效。 |
-| record_profile_id | u16 | 9 | 本手册不开放此字段对应的设置，填 0。 |
-| vt_config_index | u8 | 10 | 本手册不开放此字段对应的设置，填 0。 |
+| record_profile_id | u16 | 9 | 目标录像规格（分辨率与帧率）档位 ID，仅在 `cmd_type=0x0010` 时使用；`0`=不切换，档位表见下文。 |
+| vt_config_index | u8 | 10 | 不通过本命令设置，填 0；切换图传画质/模式请使用 [`/cmd/vt/set_mode_req`](#t/cmd/vt/set_mode_req)。 |
 | pro_mode_enable | u8 | 11 | cmd_type=0x0080 时，0=自动模式、1=专业模式；同时提交快门、ISO、EV、白平衡四项字段，不能把未填写项理解为保持原值。 |
 | exp_time_index | u8 | 12 | 旧版快门档位：0=自动；1–25 的映射见下方。它是索引，不能直接填写曝光纳秒值。仅随 0x0080 使用。 |
 | iso_index | u8 | 13 | 旧版 ISO 档位：0=自动；非零索引按目标设备的档位定义解释，不可将 ISO 数值直接填入，也不可跨设备套用索引。需要实际 ISO 数值设置时，在支持设备上使用 capture_controls_set_req。 |
@@ -337,16 +337,34 @@ SDK 向 app/cmd/camera/unified_cmd 发布相机控制命令。cmd_type 选择操
 
 | cmd_type | 用途 | 填写方式与结果确认 |
 | --- | --- | --- |
-| 0x0001（1） | 拍照 | trigger_flags=1，发起一次拍照请求；发送完成不代表照片已保存。 |
+| 0x0001（1） | 拍照（预留） | 规划中的未来特性（协议预留字段，当前固件尚未启用）。`trigger_flags=1`；由于 `unified_cmd` 为单向命令、无独立回包，不会返回错误。 |
 | 0x0002（2） | 旧版录像启停 | trigger_flags=2 开始、0 停止；必须先遵守下方录像版本规则，不能直接绕过录像请求的准入检查。 |
 | 0x0004（4） | 变焦 | 填写 zoom_data；从相机状态的 zoom_data 确认设备上报倍率。 |
 | 0x0008（8） | 电子防抖 | 填写 eis_enable 和 eis_level；从相机状态的 eis_status 确认。 |
+| 0x0010（16） | 切换录像分辨率与帧率 | 填写非零 `record_profile_id`（见下方档位表）；从 `/status/camera/status` 的 `current_profile_id`、`cur_rec_width`、`cur_rec_height`、`rec_frame_rate` 确认。 |
 | 0x0040（64） | 单帧 RAW 采集 | raw_record_enable=1；仅在设备支持且允许采集时执行，不作为普通照片或持续录像接口。 |
 | 0x0080（128） | 旧版专业模式与拍摄参数 | 填写 pro_mode_enable、exp_time_index、iso_index、ev_index、wb_index 的完整组合；支持新协议时，优先使用 capture_controls_set_req。 |
 | 0x0100（256） | 录像高光标记 | 请求在当前录像中标记高光；应在已确认正在录像时发送，非录像期间不保证生效。 |
 | 0x0800（2048） | 录像收音开关 | reserved=0 静音、1 录音；下一次录像生效，可查看 device/status/mic/status 的 record_audio_enabled。 |
 
-本手册未列出的操作不作为开放能力使用。水平锁定目前没有可用执行实现；存储切换不能通过本命令完成。录像规格及图传模式设置未在本手册开放，不通过其他命令位调用。
+本手册未列出的操作不作为开放能力使用。水平锁定目前没有可用执行实现；存储切换不能通过本命令完成。切换图传画质/模式请使用 [`/cmd/vt/set_mode_req`](#t/cmd/vt/set_mode_req)，不使用 `vt_config_index`。
+
+#### 录像分辨率与帧率档位（`cmd_type = 0x0010`，`record_profile_id`）
+
+切换档位会短暂重建相机管线；**录像中、预录制开启时或正在切预览变焦时会拒绝切换**。录像档位决定图传帧率与画幅基线（常规 8 个档位为 4:3 基线 `1920×1440`，`1080P120` 与 `SLOW_MOTION` 为 16:9 基线 `1920×1080`），实际图传输出分辨率由当前图传模式（[`/cmd/vt/set_mode_req`](#t/cmd/vt/set_mode_req)：清晰模式 1:1、流畅模式 1/2）共同决定。请订阅 `device/status/camera/status`，通过 `current_profile_id`、`cur_rec_width`、`cur_rec_height`、`rec_frame_rate` 及 `vt_width`、`vt_height` 确认切换生效。
+
+| `record_profile_id` | 档位名称 | 录像分辨率与帧率 | 图传输出（清晰 / 流畅） |
+| --- | --- | --- | --- |
+| `2` | `4K30` | `3840×2160 @ 30 fps`（16:9 横屏） | 30 fps：`1920×1440` / `960×720` |
+| `5` | `4K60` | `3840×2160 @ 60 fps`（16:9 横屏） | 默认档位；60 fps：`1920×1440` / `960×720` |
+| `8` | `3K30` | `3072×1728 @ 30 fps`（16:9 横屏） | 30 fps：`1920×1440` / `960×720` |
+| `45` | `3K60` | `3072×1728 @ 60 fps`（16:9 横屏） | 60 fps：`1920×1440` / `960×720` |
+| `21` | `3K30` 竖屏 | `1728×3072 @ 30 fps`（9:16 竖屏） | 30 fps：`1920×1440` / `960×720` |
+| `24` | `3K60` 竖屏 | `1728×3072 @ 60 fps`（9:16 竖屏） | 60 fps：`1920×1440` / `960×720` |
+| `14` | `1080P30` | `1920×1080 @ 30 fps` | 30 fps：`1920×1440` / `960×720` |
+| `17` | `1080P60` | `1920×1080 @ 60 fps` | 60 fps：`1920×1440` / `960×720` |
+| `46` | `1080P120` | `1920×1080 @ 120 fps` | 60 fps：`1920×1080` / `960×540` |
+| `42` | `SLOW_MOTION` | `1920×1080 @ 120 fps`（慢动作） | 60 fps：`1920×1080` / `960×540` |
 
 #### 录像启停的版本规则
 
@@ -362,13 +380,10 @@ SDK 向 app/cmd/camera/unified_cmd 发布相机控制命令。cmd_type 选择操
 
 #### 示例：设置 1.0 倍变焦
 
-下面是 Protobuf 编码前的字段取值示例，不是直接发送 JSON。按 CameraUnifiedCmd 编码后，向 app/cmd/camera/unified_cmd 发布；encoding=application/protobuf，attachment 携带当前会话的 16 字节连接 ID。
+下面是 Protobuf 编码前的字段取值示例，不是直接发送 JSON。按 CameraUnifiedCmd 编码（**必须完全省略 `header`**）后，向 app/cmd/camera/unified_cmd 发布；encoding=application/protobuf，attachment 携带当前会话的 16 字节连接 ID。
 
 ```json
 {
-  "header": {
-    "seq_num": 1
-  },
   "data": {
     "cmd_type": 4,
     "trigger_flags": 0,
@@ -633,6 +648,8 @@ HMS 查询活跃故障请求
 - **方向**：客户端 → 机器人（发布）
 - **Protobuf 消息**：`md.protocol.cmd.LedCtrlOneway`
 - **消息键**：`app/cmd/led/ctrl_oneway`
+
+单向灯光控制帧：**必须完全省略 `header`**（带任何 `header`，即使为空，整帧都会被固件拒收）。
 
 | 字段 | 类型 / 长度 | `data` tag | 说明 |
 | --- | --- | --- | --- |
@@ -1532,12 +1549,12 @@ RC 状态机转移事件遥测
 | --- | --- | --- | --- |
 | robot_state | u8 | 1 | 机身状态：0=释放/未驱动，1=正在起身，2=正在收纳，3=活动状态；仍须结合暂停及故障状态判断能否运动。 |
 | velocity | i16 | 2 | 速度 cm/s (m/s = /100.0) |
-| trip_odom_dis | f32 | 3 | 累计里程 m |
-| obstacle_dis | u16 | 4 | 最近障碍距离 cm (0xFFFF 无效) |
+| trip_odom_dis | f32 | 3 | 累计里程 m（直立保持平衡时的微小持续微动也会计入）。 |
+| obstacle_dis | u16 | 4 | 当前固件未填充该字段，固定为 `0`。 |
 | pitch_angle | i16 | 5 | 机身俯仰角，单位0.1度。 |
-| gimbal_angle | i16 | 6 | 云台角 0.1度 |
+| gimbal_angle | i16 | 6 | 云台 IMU 航向角（yaw），单位 0.1 度，并非相对机身的夹角。如需头部相对机身的夹角，请订阅 `device/data/robot/sdk_sensor_batch`，读取有效样本的 `joints[i].position[6]`（单位 `rad`）。 |
 | roll_angle | i16 | 7 | 机身横滚角，单位0.1度。 |
-| height | u8 | 8 | 高度 0.1cm |
+| height | u8 | 8 | 控制器当前目标高度指令值，单位 0.1 cm（非传感器实测物理高度；收纳态回落默认 `110`，即 `0.11 m`）。判断站立/收纳姿态请结合 `robot_state` 与 `scheduler/status.is_locked`。 |
 | sport_mode | u8 | 9 | 当前运动模式编号，按设备运动模式定义解释。 |
 | abnormal_flags | u32 | 10 | 机身异常标志位；0表示本字段未报告异常，完整故障状态仍通过故障接口获取。 |
 | session_odom_dis | f32 | 11 | 起身里程，单位 m。 |
@@ -1607,7 +1624,7 @@ RC 状态机转移事件遥测
 | is_paused | u8 | 5 | 当前暂停状态：0=正常，1=暂停。 |
 | timestamp_ns | u64 | 6 | 状态生成的单调时间戳，单位纳秒。 |
 | sub_mode_state | u8 [14] | 7 | 当前任务与子模式的14字节扩展状态，具体布局见任务请求中的对应说明；第14字节（下标13）保留为0。 |
-| ego_active | u8 | 8 | 当前是否处于设备自主互动状态：0=否，1=是；不等同于任务编号。 |
+| ego_active | u8 | 8 | 当前是否处于设备自主互动状态：0=否，1=是；不等同于任务编号。可通过 `app/cmd/parameter/update_req`（`mode_type=1, param_id=5`，`2.0`=关闭、`0.0`=开启）开关空闲自主互动，详见 [MONDO SDK 使用简介 — 4.1.2](MONDO%20SDK使用简介.md#412-手动控制运行参数appcmdparameterquery_req--update_req)。 |
 | obstacle_avoidance_flags | u8 | 9 | 避障状态位：bit0=请求避障，bit1=避障实际生效，bit2=用户控制已介入，bit3=支持四状态表示，bit4–7保留为0。 |
 
 ---
@@ -1930,8 +1947,8 @@ request_mode 枚举：0 = USER（用户点选），1 = ASSIST_SPOTLIGHT（设备
 | id | 1 | 目标编号，0–255。 |
 | center_pos_x | 2 | 目标框中心横坐标，归一化到0–1。 |
 | center_pos_y | 3 | 目标框中心纵坐标，归一化到0–1。 |
-| width | 4 | 目标框宽度，单位像素。 |
-| height | 5 | 目标框高度，单位像素。 |
+| width | 4 | 目标框宽度，归一化到0–1。 |
+| height | 5 | 目标框高度，归一化到0–1。 |
 | target_state | 6 | 0=普通候选，1=用户正在跟踪，2=用户跟踪目标已丢失。 |
 | reserved_state_flags | 7 | 保留状态位，接收时忽略。 |
 
@@ -2040,3 +2057,63 @@ request_mode 枚举：0 = USER（用户点选），1 = ASSIST_SPOTLIGHT（设备
 | ret_code | u8 | 1 | `0`=成功，`1`=会话未授权/失效或对应媒体轨未就绪，`2`=参数无效，`3`=双目流未开放。 |
 | enabled | u8 | 2 | 设备确认的汇总预览状态：`0`=全部关闭，`1`=至少一路已开启；仅成功响应有效。 |
 | stream_mask | u8 | 3 | 可选（默认 `0`）。当前生效流掩码：`bit0`=主摄，`bit1`=双目上下拼接（640×960）。 |
+
+---
+
+<a id="t/cmd/vt/set_mode_req"></a>
+
+### `/cmd/vt/set_mode_req` 设置图传画质/模式
+
+- **方向**：客户端 → 机器人（发布）
+- **Protobuf 消息**：`md.protocol.cmd.VtSetModeReq`
+- **消息键**：`app/cmd/vt/set_mode_req`
+- **对应回执**：[/cmd/vt/set_mode_rsp](#t/cmd/vt/set_mode_rsp)
+
+在清晰模式（1:1 档位图传基线）与流畅模式（1/2 降采样）之间切换实时图传画质；该设置持久化保存在机身。实际输出分辨率取决于当前录像档位（常规 8 个档位为清晰 `1920×1440` / 流畅 `960×720`；`1080P120` 与 `SLOW_MOTION` 为清晰 `1920×1080` / 流畅 `960×540`）。发送时须携带非零 `header.seq_num`，并先订阅 `device/cmd/vt/set_mode_rsp`。可通过 [`/data/vt/perf_data`](#t/data/vt/perf_data)（`video_trans_mode`）与 [`/status/camera/status`](#t/status/camera/status)（`vt_width`、`vt_height`）回读确认生效状态。
+
+| 字段 | 类型 / 长度 | `data` tag | 说明 |
+| --- | --- | --- | --- |
+| mode | u8 | 1 | 目标图传模式：`0`=清晰/高码率模式（1:1 基线分辨率：`1920×1440` 或 `1920×1080`，目标码率范围 `2000–20000 kbps`），`1`=流畅模式（1/2 降采样：`960×720` 或 `960×540`，目标码率范围 `500–10000 kbps`，默认）。 |
+
+---
+
+<a id="t/cmd/vt/set_mode_rsp"></a>
+
+### `/cmd/vt/set_mode_rsp` 图传画质/模式设置响应
+
+- **方向**：机器人 → 客户端（订阅）
+- **Protobuf 消息**：`md.protocol.cmd.VtSetModeRsp`
+- **消息键**：`device/cmd/vt/set_mode_rsp`
+
+对应 `/cmd/vt/set_mode_req` 的回执，按当前会话与 `header.seq_num` 匹配。
+
+| 字段 | 类型 / 长度 | `data` tag | 说明 |
+| --- | --- | --- | --- |
+| ret_code | u8 | 1 | `0`=成功，`1`=参数非法（非 `0`/`1`），`2`=应用或状态发布失败。 |
+
+---
+
+<a id="t/data/vt/perf_data"></a>
+
+### `/data/vt/perf_data` 图传性能与当前模式上报
+
+- **方向**：机器人 → 客户端（订阅）
+- **Protobuf 消息**：`md.protocol.data.VtPerfData`
+- **消息键**：`device/data/vt/perf_data`
+
+机器人周期推送的图传性能与模式遥测（省略 `header`，仅含 `data`），可通过 `video_trans_mode` 回读当前生效的图传模式。
+
+| 字段 | 类型 / 长度 | `data` tag | 说明 |
+| --- | --- | --- | --- |
+| ucp_conn | i8 | 1 | 链路连接状态指示。 |
+| wifi_conn | i8 | 2 | Wi-Fi 连接状态指示。 |
+| rssi | i8 | 3 | Wi-Fi 信号强度（dBm）。 |
+| resv | i8 | 4 | 保留字段，接收时忽略。 |
+| tx_bitrate | u16 | 5 | 发送码率（kbps）。 |
+| rx_bitrate | u16 | 6 | 接收码率（kbps）。 |
+| tx_throughput | u16 | 7 | 发送吞吐量（kbps）。 |
+| rx_throughput | u16 | 8 | 接收吞吐量（kbps）。 |
+| video_delay | u16 | 9 | 估算视频延时（ms）。 |
+| hb_ps | u8 | 10 | 每秒心跳数。 |
+| fps | u8 | 11 | 上报流帧率（fps）。 |
+| video_trans_mode | u8 | 12 | 可选（默认 `0`）。当前生效图传模式：`0`=清晰/高码率模式（1:1 基线分辨率），`1`=流畅模式（1/2 降采样）。 |

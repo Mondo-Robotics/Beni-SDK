@@ -201,7 +201,7 @@ All application payloads wrap their fields inside a standard Protobuf **Envelope
 
 ```text
 Application message (Envelope)
-├─ header (tag 1): message header (RcJoystick must omit the entire header)
+├─ header (tag 1): message header (required for request/response pairs; MUST be omitted for all one-way messages)
 │  └─ seq_num (tag 1): nonzero uint32 request ID when matching a response
 └─ data (tag 2): message-specific payload
 ```
@@ -209,7 +209,7 @@ Application message (Envelope)
 > **Encoding gotchas:**
 > - Protobuf field tags are scoped per nesting level.
 > - Even when a request takes no parameters (such as version query), `data` must still be encoded as an empty submessage (`12 00`).
-> - **`RcJoystick` is an exception:** omit `header` completely. Even an empty `header` is rejected by firmware.
+> - **All one-way messages must omit `header` completely:** any message without a paired response topic (such as `/cmd/rc/joystick`, `/cmd/led/ctrl_oneway`, `/cmd/camera/unified_cmd`, `/cmd/rc/joystick_calib_req`, `/data/audio/playback_data`, and `/status/hms/query_active`) must omit `header` entirely. Even an empty `header` is rejected by firmware.
 
 #### 3.3.2 Zenoh Over DataChannel
 
@@ -318,7 +318,7 @@ Mode-switch response
 
 #### 4.1.2 Manual Runtime Parameters (`app/cmd/parameter/query_req` / `update_req`)
 
-Query or adjust Manual driving settings such as top speed, turning angular velocity, and acceleration response.
+Query or adjust Manual driving settings such as top speed, turning angular velocity, acceleration response, and the autonomous interaction switch.
 
 **Parameter Directory**
 
@@ -327,6 +327,7 @@ Query or adjust Manual driving settings such as top speed, turning angular veloc
 | `1` | Maximum speed | m/s | `0`–`8` |
 | `2` | Maximum turning angular velocity | °/s | `30`–`250` |
 | `3` | Acceleration response level | — | `1`, `2`, `3` |
+| `5` | Autonomous interaction switch | — | `0` (on, default), `2` (off) |
 | `16` | Body / chassis coordination weight | — | `0`–`1` |
 | `17` | Filter parameter | — | `0.01`–`1` |
 | `18` | Minimum-turn setting | — | `0`, `1` |
@@ -338,6 +339,11 @@ Query or adjust Manual driving settings such as top speed, turning angular veloc
 | `1` | `0.01` | `2 m/s²` |
 | `2` | `0.025` | `3.5 m/s²` |
 | `3` | `0.05` | `5 m/s²` |
+
+**Autonomous interaction switch (ID `5`) notes:**
+- Only `0.0` (enabled, default) and `2.0` (disabled) are accepted; any other value (such as `1.0`) is rejected with `ret_code=1` (invalid).
+- Setting `2.0` immediately exits idle autonomous interaction in Camera Manual (`ego_active` becomes `0` in scheduler status) without affecting manual driving or tracking.
+- This parameter shares the same on-robot persisted state as the **Interact with Beni** toggle in the Mondo App and remains active across disconnects and reboots until explicitly set back to `0.0`.
 
 All four messages below use the standard [Envelope](#331-outer-envelope) (with `header.seq_num`), and all `data` fields are required.
 
@@ -395,7 +401,7 @@ Response `data` fields:
 | --- | --- |
 | Response matching | Match by current session, expected response key, and `header.seq_num`. Query responses also echo `mode_type`/`param_id`. Update responses contain neither parameter ID nor effective value, so maintain a `seq_num → (mode_type, param_id)` map. Do not reuse outstanding sequence numbers; retire them after waiting ends, and do not let late or unmatched responses complete other requests. |
 | Waiting and timeouts | Use a finite wait; the protocol specifies no universal timeout. Treat a timeout as an unknown result: retry queries with a new sequence number, and query the current value after an update timeout without automatically replaying the update. |
-| Parameter confirmation | Before control, query parameters `1/2/3/16/17/18` and establish the target configuration. Perform updates as: query & save original → explicitly update → match response → query again, checking the update response and effective value separately. |
+| Parameter confirmation | Before control, query parameters `1/2/3/5/16/17/18` as needed and establish the target configuration. Perform updates as: query & save original → explicitly update → match response → query again, checking the update response and effective value separately. |
 | Persistence and writes | Parameters persist across disconnects and do not revert automatically. Writes can affect current driving and later input; handle persistence failures by return code. Do not rely on out-of-range clamping to express intent, and do not write `0` to a parameter as a stop command. |
 
 #### 4.1.3 Status Queries & Telemetry
@@ -423,7 +429,7 @@ Scheduler status (omit header)
    ├─ is_paused (tag 5): emergency-stop state
    ├─ timestamp_ns (tag 6): raw device time counter
    ├─ sub_mode_state (tag 7): 14-byte submode state
-   ├─ ego_active (tag 8): raw value
+   ├─ ego_active (tag 8): autonomous interaction active state
    └─ obstacle_avoidance_flags (tag 9): obstacle-avoidance flags
 ```
 
@@ -436,7 +442,7 @@ Scheduler status (omit header)
 | 5 | `is_paused` | `uint32/u8`, emergency stop: `0` normal, `1` e-stop (halts all motion input and holds stationary). |
 | 6 | `timestamp_ns` | `uint64/u64`, device-internal monotonic counter (not Unix time; do not subtract from client wall clock). |
 | 7 | `sub_mode_state` | `bytes[14]`, submode details; see Manual layout below. |
-| 8 | `ego_active` | `uint32/u8`, internal field; do not use to infer exclusive control. |
+| 8 | `ego_active` | `uint32/u8`, autonomous interaction active (`0` no, `1` yes); do not use to infer exclusive control. |
 | 9 | `obstacle_avoidance_flags` | `uint32/u8`: `bit0` requested, `bit1` active, `bit2` intervening, `bit3` four-state layout supported; other bits reserved. |
 
 **Manual `sub_mode_state` Byte Layout**
@@ -458,12 +464,12 @@ Pushed by the robot with body state, speed, attitude, and odometry (`header` omi
 | --- | --- | --- |
 | 1 | `robot_state` | `uint32/u8`: `0` Released, `1` StandingUp, `2` SittingDown, `3` Active. Note: `Active` can also appear during recovery, and `Released` can follow a critical fault. |
 | 2 | `velocity` | `sint32/i16`, speed in `cm/s` (divide by 100 for `m/s`). |
-| 3 | `trip_odom_dis` | `float/f32`, trip distance in `m`. |
-| 4 | `obstacle_dis` | `uint32/u16`, obstacle distance in `cm`; `0xFFFF` = invalid. |
+| 3 | `trip_odom_dis` | `float/f32`, accumulated trip distance in `m` (small continuous balancing movements while standing upright are also accumulated). |
+| 4 | `obstacle_dis` | `uint32/u16`, unused in current firmware (always `0`). |
 | 5 | `pitch_angle` | `sint32/i16`, pitch angle in `0.1°`. |
-| 6 | `gimbal_angle` | `sint32/i16`, gimbal yaw angle in `0.1°`. |
+| 6 | `gimbal_angle` | `sint32/i16`, gimbal IMU heading (yaw) in `0.1°`, not relative to the body. For the head angle relative to the body, subscribe to `device/data/robot/sdk_sensor_batch` and read `joints[i].position[6]` of a valid sample (radians). |
 | 7 | `roll_angle` | `sint32/i16`, roll angle in `0.1°`. |
-| 8 | `height` | `uint32/u8`, measured body height in `0.1 cm`. |
+| 8 | `height` | `uint32/u8`, active target height command in `0.1 cm` (not sensor-measured height; defaults to `110` / `0.11 m` when folded). Use `robot_state` with `scheduler/status.is_locked` to check standing vs. folded posture. |
 | 9 | `sport_mode` | `uint32/u8`, internal motion-mode code; not an action-success or control-admission response. |
 | 10 | `abnormal_flags` | `uint32/u32`, nonzero indicates an abnormality. |
 | 11 | `session_odom_dis` | `float/f32`, session distance in `m`. |
@@ -571,6 +577,9 @@ Before sending motion commands, switch to **Camera / Manual** via `app/cmd/missi
 - Forward and turn axes typically range from `0` to `2000`, with `1000` as neutral.
 - Values are forwarded as-is to the robot, which arbitrates priority with any connected physical remote controller.
 - **Watchdog timeout:** If no new joystick frame arrives for **500 ms**, the robot treats control input as lost. Send frames continuously at **50 Hz** (every 20 ms) while driving.
+- **Disabling idle autonomous interaction:** In Camera Manual, Beni automatically enters idle autonomous interaction (such as turning its head toward people) shortly after control input stops. For stationary calibration or controlled experiments, you can disable it using either method below (both share the same on-robot persisted state and remain active across disconnects and reboots until re-enabled):
+  - **Via SDK protocol:** Send `app/cmd/parameter/update_req` with `mode_type=1`, `param_id=5`, and `param_value=2.0` to turn off (`0.0` to turn back on); see [4.1.2 Manual Runtime Parameters](#412-manual-runtime-parameters-appcmdparameterquery_req--update_req).
+  - **Via Mondo App:** Open the **Pilot** tab → tap the **heartbeat icon** next to the `0.0 m/s` speed indicator → toggle off **Interact with Beni**.
 
 ---
 
@@ -607,8 +616,13 @@ Once enabled, the robot streams H.265 video over the WebRTC media track (RTP/SRT
 - Send `operation=1, enabled=0` to stop preview and confirm via the response. The robot stops queuing new frames (a few in-flight frames may still arrive), while the DataChannel remains open.
 - If the WebRTC session disconnects, reconnect and enable preview again.
 
+#### 4.3.3 Live Stream Mode & Recording Resolution / Frame Rate
+
+- **Live video transmission mode:** Subscribe to `device/cmd/vt/set_mode_rsp` and send `app/cmd/vt/set_mode_req` (with nonzero `header.seq_num`) to switch between **High Quality** (`mode=0`, 1:1 profile base resolution: `1920×1440` for standard profiles, `1920×1080` for `1080P120`/`SLOW_MOTION`) and **Smooth** (`mode=1`, default, 1/2 scaled: `960×720` or `960×540`). The mode persists on the robot; confirm via `device/data/vt/perf_data` (`video_trans_mode`) and `device/status/camera/status` (`vt_width`, `vt_height`).
+- **Recording resolution & frame rate:** Publish a one-way `app/cmd/camera/unified_cmd` (**omit `header`**) with `cmd_type=0x0010` and a target `record_profile_id` (such as `2`=4K30, `5`=4K60, `14`=1080P30, `17`=1080P60, `46`=1080P120). Switching is rejected while recording or pre-recording is active; verify via `device/status/camera/status`. See [Protocol Reference — `/cmd/camera/unified_cmd`](protocol-reference.en.md#t/cmd/camera/unified_cmd) and [`/cmd/vt/set_mode_req`](protocol-reference.en.md#t/cmd/vt/set_mode_req) for the full profile table and field definitions.
+
 ---
 
-For all 78 topics and detailed fault codes, see:
+For all 88 topics and detailed fault codes, see:
 - [Beni SDK Open Protocol Reference](protocol-reference.en.md)
 - [HMS Fault Code Reference](hms-fault-codes.en.md)
